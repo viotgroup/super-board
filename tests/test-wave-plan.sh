@@ -166,4 +166,14 @@ echo "$OUT20b" | jq -e '[.cards[].number] | index(14) == null' >/dev/null \
 echo "$OUT" | jq -e '[.sweep[].number, .cards[].number] | index(21) == null' >/dev/null \
   || fail "a humanGated card still in Blocked must not be swept or dispatched"
 
-echo "PASS: test-wave-plan.sh (20 scenarios)"
+# 21 — a person merged a 🙋 card's PR and `Closes #N` closed the issue
+#      (device-service 2026-11-30, super-board#2). The closed card still gets the
+#      merged lane, and nothing else: never swept to Ready, resumed or refreshed.
+CLOSED='{"state":"CLOSED","runnable":true,"needsYouDone":true,"approvalRefresh":true,"mergedAtHead":{"pr":77,"head":"abc","merge":"def"}}'
+OUT21=$("$PLAN" --config <(echo "$NOCAP") --items "$ITEMS" --deps <(jq --argjson c "$CLOSED" '.["21"] += $c' "$DEPS"))
+echo "$OUT21" | jq -e '[.cards[] | select(.number == 21) | .lane] == ["merged"]' >/dev/null \
+  || fail "a closed card merged at the reviewed head must get the merged lane: $OUT21"
+echo "$OUT21" | jq -e '[.sweep[].number, .resume[].number, .refreshApproval[].number, .flag[].number] | index(21) == null' >/dev/null \
+  || fail "a closed card must never be swept, resumed, refreshed or flagged: $OUT21"
+
+echo "PASS: test-wave-plan.sh (21 scenarios)"

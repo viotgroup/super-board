@@ -38,7 +38,13 @@
 # that does not have what it needs yet — one wave saved, one rewrite spent.
 #
 # Usage:
-#   super-board-deps.sh --repo <owner/name> [--issues 12,34] [--from <payload.json>]
+#   super-board-deps.sh --repo <owner/name> [--issues 12,34] [--closed 56,78] [--from <payload.json>]
+#
+# `--closed` names cards the board still shows (Blocked) whose issue may be closed:
+# a person merged the gated PR and `Closes #N` closed it. Those not in the open
+# set are fetched too, so the approval helper can report `mergedAtHead` and the
+# merged lane does the Done bookkeeping (super-board#2). A closed entry is never
+# runnable and never counts as an open blocker.
 #
 # Stdout, one object keyed by issue number:
 #   { "40": { "number": 40, "title": "…", "state": "OPEN",
@@ -62,13 +68,14 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO=""; LIMIT="200"; ONLY=""; FROM=""
+REPO=""; LIMIT="200"; ONLY=""; FROM=""; CLOSED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo)   REPO="$2"; shift 2 ;;
     --limit)  LIMIT="$2"; shift 2 ;;
     --issues) ONLY="$2"; shift 2 ;;
     --from)   FROM="$2"; shift 2 ;;   # a saved `gh issue list --json …` payload; tests use this
+    --closed) CLOSED="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done
@@ -93,6 +100,19 @@ else
       }
     }' -F owner="${REPO%%/*}" -F repo="${REPO##*/}") || exit $?
   ISSUES=$(printf '%s' "$PAGES" | jq '[ .[].data.repository.issues.nodes[] ]')
+  # The --closed cards not already in the open set: one aliased query, any state.
+  MISSING=$(printf '%s' "$ISSUES" | jq -r --arg want "$CLOSED" \
+    '([ .[].number ]) as $have | ($want | split(",") | map(select(test("^[0-9]+$")) | tonumber))
+     | map(select(. as $n | $have | index($n) | not)) | unique | map(tostring) | join(" ")')
+  if [ -n "$MISSING" ]; then
+    FIELDS='number title body state labels(first:30){ nodes{ name } } comments(last:8){ nodes{ body } }'
+    Q=""; for n in $MISSING; do Q="$Q i$n: issue(number:$n){ $FIELDS }"; done
+    EXTRA=$(python3 "$HERE/super-board-github-read.py" --kind json -- api graphql \
+      -f query="query(\$owner:String!,\$repo:String!){ repository(owner:\$owner,name:\$repo){ $Q } }" \
+      -F owner="${REPO%%/*}" -F repo="${REPO##*/}") || exit $?
+    ISSUES=$(jq -n --argjson a "$ISSUES" --argjson b "$EXTRA" \
+      '$a + [ ($b.data.repository // {}) | .[] | select(. != null) ]')
+  fi
 fi
 
 APPROVAL_REPO="$REPO"
@@ -150,7 +170,7 @@ echo "$ISSUES" | jq --arg only "$ONLY" '
   def needs_you: (label_names | index("needs-you") != null) or (needs_at != null);
 
 
-  ( [ .[] | .number ] ) as $open
+  ( [ .[] | select((.state // "OPEN") == "OPEN") | .number ] ) as $open
   | ( if $only == "" then null else ($only / "," | map(tonumber)) end ) as $filter
   | [ .[]
       | . as $i
@@ -188,7 +208,8 @@ echo "$ISSUES" | jq --arg only "$ONLY" '
           blockers: $p.blockers, openBlockers: $stillOpen,
           parseable: $p.parseable,
           humanGated: $p.human_gated,
-          runnable: ($p.parseable and ($p.human_gated | not) and (($stillOpen | length) == 0)),
+          runnable: ($p.parseable and ($p.human_gated | not) and (($stillOpen | length) == 0)
+                     and (($i.state // "OPEN") == "OPEN")),
           why: $p.why,
           needsYou: ($i | needs_you),
           needsYouDone: false }

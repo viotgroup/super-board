@@ -113,4 +113,14 @@ get 28 '.needsYouDone == false' || fail "#28: a 'done' before the 🙋 block mus
 get 26 '.runnable == false'     || fail "#26: done goes through resume, never the Ready sweep"
 get 2  '.needsYou == false and .needsYouDone == false' || fail "an ordinary card is not needsYou"
 
-echo "PASS: test-deps.sh (18 scenarios)"
+# 19 — a closed issue fetched for the merged lane (--closed) is in the graph but
+#      never runnable, and it counts as closed for the cards it blocked.
+CLOSED_FIX=$(jq -c '. + [{"number":40,"title":"merged by a person","state":"CLOSED","body":"## Blocked by\n- None.\n","labels":{"nodes":[]},"comments":{"nodes":[]}},
+                          {"number":41,"title":"waits on 40","state":"OPEN","body":"## Blocked by\n- #40 — first\n","labels":{"nodes":[]},"comments":{"nodes":[]}}]' "$FIX")
+OUTC=$("$DEPS" --from <(echo "$CLOSED_FIX"))
+echo "$OUTC" | jq -e '.["40"] | .state == "CLOSED" and .runnable == false' >/dev/null \
+  || fail "#40 is closed: in the graph, never runnable: $(echo "$OUTC" | jq -c '.["40"]')"
+echo "$OUTC" | jq -e '.["41"] | .openBlockers == [] and .runnable == true' >/dev/null \
+  || fail "#41: a closed blocker must not hold it: $(echo "$OUTC" | jq -c '.["41"]')"
+
+echo "PASS: test-deps.sh (19 scenarios)"

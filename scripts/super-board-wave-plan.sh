@@ -126,7 +126,11 @@ else
   HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # A graph we cannot fetch is not a graph of zero blockers. Fail rather than
   # plan a wave that treats every card as free.
-  DEPS=$("$HERE/super-board-deps.sh" --repo "$REPO" --limit 300) || {
+  # Blocked cards may be closed already (a person merged their PR): fetch those too,
+  # or the merged lane never sees them and they sit in Blocked forever (super-board#2).
+  BLOCKED=$(echo "$ITEMS" | jq -r '[ .items[] | select(.status == "Blocked" and .content.type == "Issue")
+                                     | .content.number | tostring ] | join(",")')
+  DEPS=$("$HERE/super-board-deps.sh" --repo "$REPO" --limit 300 --closed "$BLOCKED") || {
     rc=$?; echo "could not derive the dependency graph for ${REPO}" >&2; exit "$rc"; }
 fi
 
@@ -147,6 +151,8 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
     else "build" end;
   # Unknown to the graph (closed, or beyond the fetch limit) is not "free".
   def free($n): (dep($n) | if . == null then false else .runnable end);
+  # A closed issue only ever takes the merged lane; nothing else may move it.
+  def open($n): (dep($n) | if . == null then true else ((.state // "OPEN") == "OPEN") end);
   # A Ready card ignores a `blocked-by: -` line (humanGated). That line means "a
   # person clears it", and a person dragging the card out of Blocked is that act;
   # the lane comment carrying the line is never edited, so without this the card
@@ -185,7 +191,7 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
       # these to Ready before launching, so they join this very wave.
       sweep: [ $all[]
                | select(.status == "Blocked")
-               | select(free(.number))
+               | select(free(.number) and open(.number))
                | { number, title,
                    clearedBy: (dep(.number) | .blockers) } ],
 
@@ -193,20 +199,20 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
       # Reviewer independently rechecks it; labels are only UI state.
       resume: [ $all[]
                 | select(.status == "Blocked")
-                | select(dep(.number) != null and (dep(.number).needsYouDone // false))
+                | select(dep(.number) != null and (dep(.number).needsYouDone // false) and open(.number))
                 | { number, title } ],
 
       # Changed code while Blocked needs a new review/request, never approval.
       refreshApproval: [ $all[]
                          | select(.status == "Blocked")
-                         | select(dep(.number).approvalRefresh // false)
+                         | select((dep(.number).approvalRefresh // false) and open(.number))
                          | { number, title, why: dep(.number).approvalWhy } ],
 
       # Cards the graph could not read. Left where they are, reported so the
       # orchestrator can ask for the line to be fixed.
       flag:  [ $all[]
                | select(.status as $s | ["Ready","Blocked"] | index($s))
-               | select(dep(.number) != null and (dep(.number).parseable | not))
+               | select(dep(.number) != null and (dep(.number).parseable | not) and open(.number))
                | { number, title, why: (dep(.number) | .why) } ],
 
       # Building with no claim between waves = no live worker. Back to Ready.

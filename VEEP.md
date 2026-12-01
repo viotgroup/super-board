@@ -50,7 +50,8 @@ Ported from `viotgroup/ecms` (each commit names its ECMS source):
 - Review: the truth-check runs as two workflow agents in fresh contexts, and is skipped
   on a re-review that will bounce anyway.
 - Board: cards missing from `Issue.projectItems` are found on the board; human-merged
-  cards close without a fresh review; a person can release a 🙋 card by moving it to Ready.
+  cards close without a fresh review, also when `Closes #N` already closed the issue; a person
+  can release a 🙋 card by moving it to Ready.
 - Skills: QA's `testing-strategy` (no published source) falls back to a coverage table;
   the builder's `resolving-merge-conflicts` (missing from `mattpocock-skills` 1.3.2) falls back
   to a merge procedure, so a conflicting branch no longer halts the run; skills a Claude
