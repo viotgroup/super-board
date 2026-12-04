@@ -35,6 +35,13 @@ if (input.variant && input.variant !== 'full') {
 // Lane for a card entering at Ready: the planner's `lane`, else its labels.
 const labelsOf = (card) => (card.labels || []).map((l) => String(l).toLowerCase())
 const readyLane = (card) => card.lane || (labelsOf(card).includes('qa') ? 'qa' : 'build')
+// Fix pass (run.md → "Builder (fix pass)"). Measured 2026-11 on two boards: half of all
+// lane tokens went to rounds 2+, and every Reviewer bounce re-ran classify, pre-flight,
+// a full QA pass and the truth-check on a card whose scope, type and file overlap were
+// already settled. A Ready card back from a bounce skips classify and pre-flight; the
+// Builder fixes the open findings and hands straight to Review unless QA sent it back.
+const isFixPass = (card) => card.status === 'Ready' && readyLane(card) === 'build' &&
+  labelsOf(card).some((l) => /^loop:rebuild-\d+$/.test(l))
 if (input.tier && !['low', 'medium', 'high'].includes(input.tier)) {
   throw new Error(`super-board-wave: unknown tier "${input.tier}" — use low | medium | high`)
 }
@@ -122,6 +129,8 @@ const REVIEW_MEMORY = [
   `Run ponytail:ponytail-review on the merge-base diff (inline ladder if the plugin is absent); Over-engineering never blocks merge alone.`,
   // Truth-check brief is fixed (super-review → Adversarial mode); a hand-written one once made over-building blocking.
   `Truth-check verdicts come from the workflow's own sub-agents (listed below). After collecting, reclass any Over-engineering Blocker to Should fix; it never decides merge or bounce.`,
+  // 2026-11: cards went a full round for a stale line number in the PR body.
+  `A wrong or stale file:line citation in the PR body, author notes or a comment is a Nit: it never bounces a card on its own.`,
   // Merge policy + migrations live in the gate (run.md → Merge protocol step 5).
   `Merge only via super-board-merge-gate.sh. Exit 7 = merge_policy says a human merges (money/auth/schema/size): Blocked with the 🙋 template quoting its human-gate lines; To unblock = merge it yourself, or comment done to approve.`,
   `Exit 8 = 🙋 needs you (migration for a DB the robot may not touch, failed migrate, declared human step): Blocked with the 🙋 template, exact commands from its needs-you lines, label needs-you.`,
@@ -149,6 +158,22 @@ const SKILLS_CHECK = (cards, lane) => [
 const SCRATCH = (who) =>
   `Temp files (comment and PR body drafts, author notes, logs): only under <scratchpad>/${who}/, never the scratchpad root or another lane's folder; read nothing you did not write there yourself.`
 
+// Fix pass lines (run.md → "Builder (fix pass)" and Reviewer step 3c).
+const FIX_BUILD = [
+  `This card is a fix pass: follow run.md → "Builder (fix pass)", not the first-pass Builder.`,
+  `Fix only the open rows of the newest PR comment containing "<!-- super-review:report -->" and the unresolved [builder] threads. No new scope.`,
+  `Before your first commit, note the PR head SHA; your [builder] [report] comment carries it as the line "Fix-pass from: <sha>".`,
+  `Merge origin/<base_branch> into the branch before you push. Conflict → git merge --abort, change nothing else, move the card to Ready with loop:rebase (run.md → "The rebase pass"), status=bounced.`,
+  `Run every config.verify_commands command on the final head. Red that you cannot fix → status=failed.`,
+  `Exit: move the card Building → Review (QA is skipped; the Reviewer reruns the checks), status=advanced, column=Review.`,
+  `Exception: if the newest "[qa] [report] ❌" PR comment is newer than the newest super-review report, QA sent this card back: follow "Builder (rebuild)" and move it Building → QA as usual (column=QA).`,
+]
+const FIX_REVIEW = [
+  `Fix pass: QA did not run on this head (run.md → Reviewer step 3c). The builder's [builder] [report] comment names "Fix-pass from: <sha>"; the fix diff is <sha>..head.`,
+  `Step 5: with no Tester "Local tests:" line for this head, run every config.verify_commands command. Also run pr-security-review on the fix diff; a kept finding is a [builder] bounce.`,
+  `Fresh pass scope: the fix diff plus the prior findings. Outside the fix diff, only a Bug or a Gap against an AC bounces; anything else goes in the report as Should fix or Nit, no bounce.`,
+]
+
 const lanePrompt = (lane, card) => [
   SKILLS_CHECK([card], lane),
   READ_FAILURE,
@@ -162,6 +187,7 @@ const lanePrompt = (lane, card) => [
   `Commit subjects and PR titles: if ${input.configPath} sets commit_style "host", use the host repo's own commit format from its AGENTS.md (writing-standard.md § 1 → Host commit style).`,
   ...(lane === 'review' ? REVIEW_MEMORY : []),
   ...(lane === 'review' ? [...priorLines(card.prior), ...truthLines(card.truth)] : []),
+  ...(card.fixPass ? (lane === 'build' ? FIX_BUILD : lane === 'review' ? FIX_REVIEW : []) : []),
   ...(lane === 'qa' && card.status === 'Ready'
     ? [`This card is labelled qa: it skips Building. Move it Ready → QA yourself, create the issue branch from the base branch, and test what is already there (run.md → "qa cards").`]
     : []),
@@ -222,6 +248,8 @@ const truthPrompt = (role, card) => [
   `Read the issue ACs and the diff first and form your own hypotheses. Only then read the`,
   `builder's summary, as claims to check, not as the frame.`,
   `Budget: at most 50 gh calls; prefer local git. Over budget: confidence "insufficient_data".`,
+  // 2026-11: skeptics ran validate/jest 500+ times on a head the Reviewer reruns anyway.
+  `Run no installs, builds, linters or tests: read code, the diff and git history only. The Reviewer reruns the checks.`,
   `Class every finding: Gap / Bug / Verification miss / Scope drift / Over-engineering / No issue.`,
   `Severity: Blocker / Should fix / Nit.`,
   `Over-engineering is ALWAYS Should fix and NEVER Blocker on its own. It does not lower your`,
@@ -230,8 +258,9 @@ const truthPrompt = (role, card) => [
   `ask. Design taste and over-building do not count against it.`,
   `Return: findings (class, severity, file:line, one line each) and confidence (omit it for insufficient_data).`,
 ].join('\n')
-// Skeptics need real reasoning but not the session model on every review.
-const truthModel = { low: 'sonnet', medium: 'opus', high: undefined }[input.tier || 'medium']
+// Skeptics need real reasoning but not the session model on every review. They read
+// code and git only, so sonnet carries the medium tier (opus took 15% of lane tokens, 2026-11).
+const truthModel = { low: 'sonnet', medium: 'sonnet', high: undefined }[input.tier || 'medium']
 const runTruth = async (card) => {
   const out = await parallel(Object.keys(TRUTH_ROLES).map((role) => () =>
     agent(truthPrompt(role, card), { label: `truth:${role}:#${card.number}`, phase: 'Review', schema: TRUTH_SCHEMA, ...(truthModel ? { model: truthModel } : {}) })
@@ -303,7 +332,7 @@ const runLane = async (lane, card, model, history) => {
     return result
   }
   const r = await agent(lane === 'merged' ? mergedPrompt(card) : lanePrompt(lane, card), {
-    label: `${lane}:#${card.number}`,
+    label: `${lane}${card.fixPass && lane === 'build' ? '-fix' : ''}:#${card.number}`,
     phase: LANE[lane].phase,
     schema: STAGE_SCHEMA,
     ...(model ? { model } : {}),
@@ -362,7 +391,7 @@ const preflightPrompt = (batch) => [
 ].join('\n')
 
 // Only cards the Builder will take are pre-flighted; `qa` cards skip Building.
-const ready = input.cards.filter((c) => c.status === 'Ready' && readyLane(c) === 'build')
+const ready = input.cards.filter((c) => c.status === 'Ready' && readyLane(c) === 'build' && !isFixPass(c))
 const verdicts = new Map()
 const batches = []
 for (let i = 0; i < ready.length; i += PREFLIGHT_BATCH) batches.push(ready.slice(i, i + PREFLIGHT_BATCH))
@@ -405,6 +434,8 @@ const results = await pipeline(
   async (card) => {
     if (halted) return { card, cls: null }
     if (card.status !== 'Ready') return { card, cls: null }
+    // A fix pass was classified on its first pass; its type label is already set.
+    if (isFixPass(card)) return { card, cls: null }
     const labels = labelsOf(card)
     const typed = ['qa', 'bug', 'feature'].find((l) => labels.includes(l))
     const cls = await agent(
@@ -431,6 +462,21 @@ const results = await pipeline(
     }
     const model = tierFor(prev && prev.cls)
     let at = card.status
+
+    if (isFixPass(card)) {
+      // Never classified: the medium cell of the run's ladder, not the session model.
+      const fix = { ...card, fixPass: true }
+      const b = await runLane('build', fix, ladder.medium, history)
+      if (b.status !== 'advanced') return { number: card.number, history }
+      if (b.column === 'QA') {
+        // QA sent the card back, so the Builder ran a plain rebuild: full chain from QA.
+        const q = await runLane('qa', card, model, history)
+        if (q.status !== 'advanced') return { number: card.number, history }
+      }
+      const prep = halted ? {} : await runReviewPrep(card)
+      await runLane('review', { ...card, ...prep, fixPass: b.column !== 'QA' }, undefined, history)
+      return { number: card.number, history }
+    }
 
     if (at === 'Ready' && readyLane(card) === 'build') {
       if (!preflightGo(card)) {

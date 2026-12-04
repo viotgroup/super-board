@@ -333,6 +333,26 @@ column), never built unchecked. `qa` cards are not pre-flighted: nothing is buil
 6. Verify ALL `[builder]` threads are resolved. If not, return to step 3.
 7. Refresh [PR author notes](pr-author-notes.md), rewrite `status`, `solution`, `history` blocks; post `[builder] [report]` PR + issue comments. Move Building → QA. Clean up worktree.
 
+### Builder (fix pass — workflow backend)
+
+A Ready card labelled `loop:rebuild-N` is a fix pass. Its scope, type and file overlap were
+settled on its first pass, so the wave skips classify and pre-flight, and the Builder hands
+straight to Review. (Measured 2026-11 on two boards: half of all lane tokens went to rounds 2+,
+each re-running classify, pre-flight, a full QA pass and the truth-check.) `loop:rebase` is not
+a fix pass.
+
+1. Is the newest `[qa] [report] ❌` PR comment newer than the newest
+   `<!-- super-review:report -->` comment? Then QA sent the card back: run "Builder (rebuild)"
+   above unchanged (Building → QA) and stop here.
+2. Note the PR head SHA before your first commit.
+3. Run "Builder (rebuild)" steps 1–6: fix only the open report rows and unresolved `[builder]`
+   threads. No new scope.
+4. `git merge --no-edit origin/<base>` into the branch (Tester step 1b does this on a normal
+   pass). Conflict → `git merge --abort`, change nothing else, card to Ready with `loop:rebase`.
+5. Run every `config.verify_commands` command on the final head; push.
+6. The `[builder] [report]` comment carries the line `Fix-pass from: <sha>` (step 2).
+7. Rewrite blocks and comment as rebuild step 7, then move Building → **Review**. Clean up worktree.
+
 ### Tester (first pass — repo-backed)
 
 1. Pull latest of base; checkout `issue-<N>-<slug>` into worktree `.claude/worktrees/issue-<N>-qa/`.
@@ -409,6 +429,14 @@ Evidence never goes into the issue branch: no `docs/super-board/runs/issue-*` fi
    - Any `not fixed` → bounce again now: re-open one thread per unfixed finding with its original prefix (`[builder]` → Ready, `[qa]` → QA, both → `[builder]` first), `loop:rebuild-N`, and update the Reviewer report: those rows go to `❌ not fixed`. Skip the fresh pass; it would review code that is about to change.
    - An unfixed **Over-engineering** finding alone does not bounce; carry it into the new report's Findings.
    - All `fixed` / `no longer applies` → continue to step 4 for a fresh pass. Do not re-raise a prior finding marked `no longer applies`.
+3c. **Fix pass** (the Builder's report has `Fix-pass from: <sha>`; QA did not run on this head).
+   The fix diff is `<sha>..head`.
+   - Step 5 has no Tester `Local tests:` line: run every `config.verify_commands` command.
+   - Run `pr-security-review` on the fix diff; a kept finding is a `[builder]` bounce.
+   - Fresh pass scope: the fix diff plus the prior findings. Outside the fix diff only a Bug, or
+     a Gap against an AC, bounces; anything else goes in the report as Should fix or Nit.
+   - A wrong or stale file:line citation in the PR body, author notes or a comment is a Nit on
+     every review, fix pass or not.
 4. Review the code (logic, conventions). Review the tests (right thing tested? testable assertions? meaningful coverage?).
 5. **Reviewer-side test rerun** (always — closes the Tester self-verification gap):
    - Pull `issue-<N>-<slug>` into the review worktree.

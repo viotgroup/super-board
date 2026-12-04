@@ -48,7 +48,11 @@ Ported from `viotgroup/ecms` (each commit names its ECMS source):
 - QA: evidence goes to the never-merged `super-board-evidence` branch, not the PR; QA
   tests the branch merged with the current base.
 - Review: the truth-check runs as two workflow agents in fresh contexts, and is skipped
-  on a re-review that will bounce anyway.
+  on a re-review that will bounce anyway. Its skeptics read code and git only, on sonnet at
+  the medium tier. A stale file:line citation in the PR body is a Nit, never a bounce.
+- Fix pass: a Ready `loop:rebuild-N` card skips classify, pre-flight and QA; the Builder
+  merges the base, runs `verify_commands` and hands to Review, which reruns the checks and
+  the security pass on the fix diff (run.md → "Builder (fix pass)", Reviewer step 3c).
 - Board: cards missing from `Issue.projectItems` are found on the board; human-merged
   cards close without a fresh review, also when `Closes #N` already closed the issue; a person
   can release a 🙋 card by moving it to Ready.
